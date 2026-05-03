@@ -7,3 +7,13 @@ font = "sans serif"
 
 [server]
 headless = true
+
+[client]
+# Hide the hamburger menu (and GitHub source link) from end users.
+# Options: "auto" | "developer" | "viewer" | "minimal"
+# "viewer" = most restrictive: hides menu, GitHub link, "Made with Streamlit" footer
+toolbarMode = "viewer"
+showErrorDetails = false
+
+[browser]
+gatherUsageStats = false
