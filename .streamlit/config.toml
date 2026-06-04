@@ -1,19 +1,30 @@
 [theme]
-primaryColor = "#0F2C4A"
-backgroundColor = "#FFFFFF"
-secondaryBackgroundColor = "#EFE8DA"
-textColor = "#2A2A2A"
+# Dark mode with DDSO Alliance navy + gold accents (locked 6/3/2026).
+base = "dark"
+primaryColor = "#C8A24A"            # gold accent
+backgroundColor = "#0F1620"         # deep navy/black
+secondaryBackgroundColor = "#1B2734"# slightly lifted panel
+textColor = "#EDEDED"               # near-white text
 font = "sans serif"
 
 [server]
 headless = true
 
 [client]
-# Hide the hamburger menu (and GitHub source link) from end users.
-# Options: "auto" | "developer" | "viewer" | "minimal"
-# "viewer" = most restrictive: hides menu, GitHub link, "Made with Streamlit" footer
+# Hide developer chrome from end users.
+# "viewer" = most restrictive: hides hamburger menu, GitHub source link,
+# and the "Made with Streamlit" footer.
 toolbarMode = "viewer"
 showErrorDetails = false
+showSidebarNavigation = true
 
 [browser]
 gatherUsageStats = false
+
+[runner]
+# Don't show "rerun" toast when source file changes — keeps the UI clean
+# for end users on a deployed app.
+fastReruns = true
+
+[logger]
+level = "warning"

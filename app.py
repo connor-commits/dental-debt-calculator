@@ -175,7 +175,7 @@ with st.sidebar:
                  "Legacy tiers (Gold/Silver/Bronze) = 10%/8%/5% with "
                  "5/4/3-yr vesting — retained for edge-case associate "
                  "grants where the doctor isn't a buyer.")
-        _tier_d = TIER_DEFAULTS[tier]
+        _tier_d = TIER_DEFAULTS.get(tier, TIER_DEFAULTS["buyer"])
         if _tier_d["vesting_years"] == 0:
             st.caption(
                 f"**Selected:** {_tier_d['equity_pct']*100:.0f}% equity, "
