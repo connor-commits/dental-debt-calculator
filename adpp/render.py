@@ -568,8 +568,12 @@ def _page_3_dso_comparison(canvas, results: ADPPResults):
                    STY["td_right_bold"])],
         [Paragraph("<b>Equity ownership in practice</b>", STY["td"]),
          Paragraph("None", STY["td_right"]),
-         Paragraph(f"<b>{_pct(a.equity_pct)}</b> (vested by Y{a.vesting_years})",
-                   STY["td_green_bg"])],
+         Paragraph(
+             f"<b>{_pct(a.equity_pct)}</b> "
+             + ("(fully vested at close)"
+                if a.is_fully_vested_at_close
+                else f"(vested by Y{a.vesting_years})"),
+             STY["td_green_bg"])],
         [Paragraph("ESOP Bite 1 proceeds (deferred)", STY["td"]),
          Paragraph("$0", STY["td_right"]),
          Paragraph(_money(results.esop_total_proceeds["bite_1_gross"]),

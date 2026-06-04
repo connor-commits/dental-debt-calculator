@@ -1,20 +1,28 @@
-"""ADPP Calculator — Streamlit web app (Streamlit Cloud deployment).
+"""ADPP Calculator — Streamlit web app.
 
-Click-friendly version of the DDSO Alliance Associate Debt Payment
-Program calculator. Plug deal-specific numbers into the sidebar, see
-results + download the recruiting PDF.
+Click-friendly version of the ADPP calculator. Open in a browser, plug
+numbers into fields on the left, see results + download the recruiting
+PDF on the right.
+
+To run:
+    cd "/Users/connorfrank/Downloads/Claude Assistant"
+    .venv/bin/streamlit run scripts/adpp_app.py
+
+Browser will open automatically at http://localhost:8501
 """
 import io
+import pathlib
+import sys
 import tempfile
 
 import streamlit as st
 
-from adpp.inputs import (
+from adpp.inputs import (  # noqa: E402
     PracticeInputs, BuildingInputs, AssociateInputs, PlatformInputs,
     ADPPInputs, TIER_DEFAULTS,
 )
-from adpp.calculator import ADPPCalculator
-from adpp.render import render_recruiting_pdf
+from adpp.calculator import ADPPCalculator  # noqa: E402
+from adpp.render import render_recruiting_pdf  # noqa: E402
 
 
 # ---------- Page config ----------
@@ -77,22 +85,41 @@ with st.sidebar:
             help="Outstanding SBA loan from buyer's original "
                  "60% acquisition. Refinanced at ESOP Bite 1.")
 
-        st.markdown("**Cap Table**")
+        st.markdown("**Cap Table at Close** (4-way split — locked 6/2/2026)")
+        st.caption(
+            "Standard 60/40 deal: 40% seller retained / 60% buyer-side. "
+            "The 60% buyer-side splits into 30% M&A team + 15% senior "
+            "mentor + 15% junior buyer."
+        )
         col_a, col_b = st.columns(2)
         with col_a:
-            senior_pct = st.number_input(
-                "Senior doctor %",
+            seller_retained_pct = st.number_input(
+                "Seller retained %",
                 min_value=0.0, max_value=1.0, value=0.40, step=0.05,
-                format="%.2f")
+                format="%.2f",
+                help="Year-3 Put per LOI. Bought back into platform.")
+            senior_mentor_pct = st.number_input(
+                "Senior mentor %",
+                min_value=0.0, max_value=1.0, value=0.15, step=0.05,
+                format="%.2f",
+                help="Mentor doctor on the deal (Eggleston / Mund / Tambor profile).")
         with col_b:
-            buyer_pct = st.number_input(
-                "Buyer doctor %",
-                min_value=0.0, max_value=1.0, value=0.60, step=0.05,
-                format="%.2f")
-        if abs(senior_pct + buyer_pct - 1.0) > 0.01:
-            st.warning(
-                f"⚠️ Senior + Buyer = {(senior_pct + buyer_pct) * 100:.0f}%. "
-                f"Should sum to 100%."
+            mna_team_pct = st.number_input(
+                "M&A team (DDSO) %",
+                min_value=0.0, max_value=1.0, value=0.30, step=0.05,
+                format="%.2f",
+                help="DDSO acquisitions/M&A team for facilitating the deal.")
+            junior_buyer_pct = st.number_input(
+                "Junior buyer %",
+                min_value=0.0, max_value=1.0, value=0.15, step=0.05,
+                format="%.2f",
+                help="The associate this calculator targets. Fully vested at close.")
+        cap_warning_placeholder = st.empty()
+        cap_total = (seller_retained_pct + mna_team_pct
+                      + senior_mentor_pct + junior_buyer_pct)
+        if abs(cap_total - 1.0) > 0.01:
+            cap_warning_placeholder.warning(
+                f"⚠️ Cap table = {cap_total * 100:.0f}%. Should sum to 100%."
             )
 
     # ----- Building -----
@@ -109,29 +136,18 @@ with st.sidebar:
             min_value=0, value=500_000, step=25_000,
             disabled=not include_re,
             help="What the seller doctor wants — Day 1 transaction.")
-        col_c, col_d = st.columns(2)
-        with col_c:
-            entry_cap = st.number_input(
-                "Entry cap rate (Day 2 step-up)",
-                min_value=0.05, max_value=0.15, value=0.09, step=0.005,
-                format="%.3f", disabled=not include_re,
-                help="Used to compute Day-2 stabilized value (= NOI / cap).")
-        with col_d:
-            exit_cap = st.number_input(
-                "Exit cap rate (institutional sale)",
-                min_value=0.04, max_value=0.10, value=0.07, step=0.005,
-                format="%.3f", disabled=not include_re,
-                help="Cap rate institutional buyer will use at exit.")
+        entry_cap = st.number_input(
+            "Exit cap rate (9-cap)",
+            min_value=0.05, max_value=0.15, value=0.09, step=0.005,
+            format="%.3f", disabled=not include_re,
+            help="Stabilized value at the 9-cap. This is THE exit. "
+                 "Junior Doctor shares in 25% of the arbitrage "
+                 "(Day-1 ask → 9-cap value).")
         rent_per_sf = st.number_input(
             "Market rent ($/SF NNN)",
             min_value=10.0, max_value=80.0, value=25.0, step=1.0,
             format="%.1f", disabled=not include_re,
             help="Standard $25/SF NNN benchmark.")
-        institutional_year = st.slider(
-            "Institutional sale year (from close)",
-            min_value=3, max_value=12, value=7,
-            disabled=not include_re,
-            help="When we sell to institutional buyer at the 7-cap.")
 
     # ----- Associate -----
     with st.expander("👨‍⚕️ Associate Doctor", expanded=True):
@@ -152,14 +168,22 @@ with st.sidebar:
 
         tier = st.selectbox(
             "Tier",
-            options=["gold", "silver", "bronze"],
+            options=["buyer", "gold", "silver", "bronze"],
             index=0,
-            help="Gold = new grad with $400K+ debt joining pre-Bite-1 (10% / 5 yrs). "
-                 "Silver = mid-career associate (8% / 4 yrs). "
-                 "Bronze = established or post-Bite-1 (5% / 3 yrs).")
-        st.caption(
-            f"**Selected:** {TIER_DEFAULTS[tier]['equity_pct']*100:.0f}% equity "
-            f"over {TIER_DEFAULTS[tier]['vesting_years']} years")
+            help="Buyer (NEW DEFAULT 6/2/2026) = 15% equity fully vested "
+                 "at close, derived from 60/30/15/15 waterfall. "
+                 "Legacy tiers (Gold/Silver/Bronze) = 10%/8%/5% with "
+                 "5/4/3-yr vesting — retained for edge-case associate "
+                 "grants where the doctor isn't a buyer.")
+        _tier_d = TIER_DEFAULTS[tier]
+        if _tier_d["vesting_years"] == 0:
+            st.caption(
+                f"**Selected:** {_tier_d['equity_pct']*100:.0f}% equity, "
+                f"**fully vested at close** (no vesting schedule)")
+        else:
+            st.caption(
+                f"**Selected:** {_tier_d['equity_pct']*100:.0f}% equity "
+                f"over {_tier_d['vesting_years']} years")
 
         state = st.text_input(
             "State (for individual-mode tax calc)",
@@ -210,16 +234,24 @@ def build_adpp_inputs():
             ttm_collections=float(ttm_collections),
             ttm_ebitda=float(ttm_ebitda),
             sba_debt_outstanding=float(sba_debt),
-            cap_table_pre_associate={"senior": senior_pct,
-                                       "rising": buyer_pct},
+            cap_table_pre_associate={
+                "seller_retained": seller_retained_pct,
+                "mna_team":        mna_team_pct,
+                "senior_mentor":   senior_mentor_pct,
+                "junior_buyer":    junior_buyer_pct,
+            },
         ),
         building=BuildingInputs(
             sf=int(building_sf) if include_re else 0,
             seller_ask_price=float(seller_ask_price) if include_re else 0.0,
             market_rent_per_sf=float(rent_per_sf),
             entry_cap=float(entry_cap),
-            exit_cap=float(exit_cap),
-            institutional_sale_year=int(institutional_year),
+            # 6/2/2026: there is no separate institutional exit. The
+            # exit IS the 9-cap. We collapse exit_cap to entry_cap and
+            # push institutional_sale_year past the horizon so the
+            # platform-only spread is never modeled or shown.
+            exit_cap=float(entry_cap),
+            institutional_sale_year=99,
             include_in_deal=include_re,
         ),
         associate=AssociateInputs(
@@ -288,16 +320,21 @@ if calculate_clicked or st.session_state.get("results"):
     # ----- Bucket breakdown -----
     st.markdown("---")
     st.markdown("### 🪣 Where the value comes from")
-    b1, b2, b3, b4 = st.columns(4)
+    b1, b2, b3, b4, b5 = st.columns(5)
     with b1:
         practice_total = sum(y.bucket_contribution.practice_profits
                               for y in results.years)
         st.metric("Practice Profits", f"${practice_total/1000:,.0f}K",
-                    "Pro-rata distributions × vested %")
+                    f"{inputs.associate.equity_pct*100:.0f}% × distributable")
     with b2:
+        # 6/2/2026: 25% of the 9-cap arb only.
+        re_share_gross = results.re_arbitrage_breakdown["associate_share"]
+        share_pct = results.re_arbitrage_breakdown["associate_share_pct"] * 100
+        nine_cap_total = results.re_arbitrage_breakdown["nine_cap_total"]
         st.metric("RE Arbitrage",
-                    f"${results.re_arbitrage_breakdown['associate_share']*0.712/1000:,.0f}K",
-                    f"10% × ${results.re_arbitrage_breakdown['total_arbitrage']/1000:,.0f}K total arb (post-tax)")
+                    f"${re_share_gross*0.712/1000:,.0f}K",
+                    f"{share_pct:.0f}% × ${nine_cap_total/1000:,.0f}K "
+                    f"9-cap arb (post-tax)")
     with b3:
         esop_total = (results.esop_total_proceeds["bite_1_gross"]
                       + results.esop_total_proceeds["bite_2_gross"]
@@ -306,6 +343,11 @@ if calculate_clicked or st.session_state.get("results"):
                     f"${esop_total/1000:,.0f}K",
                     "1042-deferred to debt + cash")
     with b4:
+        sars_total = sum(y.bucket_contribution.sars
+                          for y in results.years)
+        st.metric("SARs", f"${sars_total/1000:,.0f}K",
+                    "Annual cash-settled appreciation (post-tax)")
+    with b5:
         s127_total = sum(y.bucket_contribution.section_127
                           for y in results.years)
         st.metric("§127 Layer", f"${s127_total/1000:,.0f}K",
@@ -423,18 +465,25 @@ else:
     )
     st.markdown(
         """
-        ### How it works
+        ### How it works (locked 6/2/2026)
 
-        The Associate Debt Payment Program retires associate doctor student
-        debt using **four funding buckets** drawn from the practice acquisition:
+        The Associate Debt Payment Program retires Junior Buyer Doctor student
+        debt using **five funding layers** drawn from the practice acquisition:
 
-        1. **Practice Profits** — associate's vested equity % × distributable cash
-        2. **RE Arbitrage** — 10% of building arbitrage at institutional sale
-        3. **ESOP Proceeds** — Bite 1 + Bite 2 cash & note payments
-        4. **IRC §127** — $5,250/year tax-free debt assistance
+        1. **Practice Profits** — Junior's 15% equity × distributable cash
+           (15% derived from the 60/30/15/15 waterfall: 40% seller / 30% M&A
+           team / 15% senior mentor / **15% junior buyer**)
+        2. **RE Arbitrage** — **25% of the 9-cap arbitrage** (the gap
+           between the seller's Day-1 ask and the stabilized 9-cap value)
+        3. **ESOP Proceeds** — Bite 1 (49%) + Bite 2 (51%) cash & note payments,
+           plus warrants
+        4. **SARs** — annual cash-settled equity-appreciation payouts per the
+           CSG Master DDS One framework
+        5. **IRC §127** — $5,250/year tax-free debt assistance
 
-        For a typical Gold-tier associate ($400K debt) at a $1.5M-collections
-        practice with a $500K building, the program retires debt by **Year 6–8**
-        and produces ~$400–500K of post-debt wealth (warrants + surplus).
+        For a typical Junior Buyer Doctor ($400K debt) at a $1.5M-collections
+        practice with a $500K building, the program retires debt by
+        **Year 4–6** and produces meaningful post-debt liquidity from SARs,
+        warrants, and surplus distributions.
         """
     )

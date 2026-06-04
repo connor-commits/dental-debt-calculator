@@ -31,17 +31,24 @@ class CapTableSnapshot:
 
 @dataclass
 class BucketContribution:
-    """All amounts are POST-TAX dollars actually applied to debt."""
+    """All amounts are POST-TAX dollars actually applied to debt.
+
+    6/2/2026: `sars` added as a simple additive layer per the CSG
+    Master DDS One deck. SARs are cash-settled equity appreciation
+    taxed as ordinary income.
+    """
     practice_profits: float = 0.0
     re_arbitrage: float = 0.0
     esop_cash: float = 0.0
     esop_note_pi: float = 0.0
     section_127: float = 0.0
+    sars: float = 0.0   # 6/2/2026 — cash-settled SARs payouts (post-tax)
 
     @property
     def total(self) -> float:
         return (self.practice_profits + self.re_arbitrage
-                + self.esop_cash + self.esop_note_pi + self.section_127)
+                + self.esop_cash + self.esop_note_pi
+                + self.section_127 + self.sars)
 
 
 @dataclass
@@ -166,8 +173,15 @@ class ADPPCalculator:
         return out
 
     def _vested_pct_pre_acceleration(self, year: int) -> float:
-        """Vested equity % at end of `year` (before any ESOP acceleration)."""
+        """Vested equity % at end of `year` (before any ESOP acceleration).
+
+        6/2/2026: when `vesting_years == 0` (the new default for the
+        "buyer" tier), associate is fully vested at close (year 0).
+        """
         a = self.inputs.associate
+        # Fully-vested-at-close path (new default for 15% buyer tier)
+        if a.is_fully_vested_at_close:
+            return a.equity_pct
         if year < 1:
             return 0.0
         if year >= a.vesting_years:
@@ -178,6 +192,9 @@ class ADPPCalculator:
                                         bite_1_year: int) -> float:
         """Vested equity, with full acceleration at Bite 1 if before vesting completes."""
         a = self.inputs.associate
+        # Fully-vested-at-close path — no acceleration logic needed
+        if a.is_fully_vested_at_close:
+            return a.equity_pct
         # If we are at or after Bite 1, and Bite 1 is before vesting completes,
         # associate is fully vested at full equity_pct.
         if year >= bite_1_year and bite_1_year <= a.vesting_years:
@@ -185,21 +202,83 @@ class ADPPCalculator:
         return self._vested_pct_pre_acceleration(year)
 
     def _cap_table_evolution(self) -> List[CapTableSnapshot]:
-        """Cap table by year. Buyer dilutes for associate vesting; ESOP at Bites."""
+        """Cap table by year.
+
+        6/2/2026 REWRITE — Four-way split at close:
+            seller_retained  (40%) — bought back at Year-3 Put per LOI
+            mna_team         (30%) — DDSO M&A / acquisitions team
+            senior_mentor    (15%) — mentor doctor on the deal
+            junior_buyer     (15%) — the associate this calculator targets
+
+        CapTableSnapshot keeps three legacy columns for downstream
+        renderers (senior_pct / buyer_pct / associate_pct / esop_pct):
+            senior_pct   = seller_retained + senior_mentor (selling-side allies)
+            buyer_pct    = mna_team (DDSO platform / acquisitions team slot)
+            associate_pct = junior_buyer's stake (the doctor we're modeling)
+            esop_pct     = ESOP ownership after each bite
+
+        If the legacy {senior, rising} dict is provided (older callers
+        from before 6/2/2026), we fall back to the old behavior.
+        """
         a = self.inputs.associate
+        cap = self.inputs.practice.cap_table_pre_associate
         snapshots = []
-        senior_base = self.inputs.practice.cap_table_pre_associate.get("senior", 0.40)
-        # If 'rolllup' present, treat as 100% buyer
-        if "rollup" in self.inputs.practice.cap_table_pre_associate:
+
+        # ---- New 4-way split (6/2/2026 default) ----
+        if "junior_buyer" in cap or "mna_team" in cap:
+            seller_retained = cap.get("seller_retained", 0.40)
+            mna_team        = cap.get("mna_team", 0.30)
+            senior_mentor   = cap.get("senior_mentor", 0.15)
+            junior_default  = cap.get("junior_buyer", 0.15)
+
+            for yr in range(self.horizon):
+                # Junior's actual share = the equity_pct from associate inputs
+                # (defaults to 15% via buyer tier; can be overridden)
+                vested = self._vested_pct_post_acceleration(yr, self.b1)
+                # Pre-acceleration: junior holds `vested` of total;
+                # any unvested portion sits in M&A team's slot.
+                junior_slot = vested
+                unvested = max(0.0, junior_default - vested)
+                # `buyer_pct` legacy column carries the M&A + unvested junior
+                buyer_slot  = mna_team + unvested
+                senior_slot = seller_retained + senior_mentor  # selling-side allies
+
+                if yr < self.b1:
+                    snapshots.append(CapTableSnapshot(
+                        senior_pct=senior_slot,
+                        buyer_pct=buyer_slot,
+                        associate_pct=junior_slot,
+                        esop_pct=0.0,
+                    ))
+                elif yr < self.b2:
+                    # 49% to ESOP; all owners diluted by 51%
+                    snapshots.append(CapTableSnapshot(
+                        senior_pct=senior_slot * 0.51,
+                        buyer_pct=buyer_slot * 0.51,
+                        associate_pct=junior_slot * 0.51,
+                        esop_pct=0.49,
+                    ))
+                else:
+                    # Bite 2 complete — ESOP owns 100% on a tax basis
+                    snapshots.append(CapTableSnapshot(
+                        senior_pct=0.0,
+                        buyer_pct=0.0,
+                        associate_pct=0.0,
+                        esop_pct=1.0,
+                    ))
+            return snapshots
+
+        # ---- LEGACY path (pre-6/2/2026 senior/rising callers) ----
+        senior_base = cap.get("senior", 0.40)
+        if "rollup" in cap:
             senior_base = 0.0
             buyer_base = 1.0
         else:
-            buyer_base = self.inputs.practice.cap_table_pre_associate.get("rising", 0.60)
+            buyer_base = cap.get("rising", 0.60)
 
         for yr in range(self.horizon):
             vested = self._vested_pct_post_acceleration(yr, self.b1)
             if yr < self.b1:
-                # Pre-Bite-1
                 snapshots.append(CapTableSnapshot(
                     senior_pct=senior_base,
                     buyer_pct=buyer_base - vested,
@@ -207,7 +286,6 @@ class ADPPCalculator:
                     esop_pct=0.0,
                 ))
             elif yr < self.b2:
-                # After Bite 1: ESOP holds 49%, others diluted by 51% factor
                 snapshots.append(CapTableSnapshot(
                     senior_pct=senior_base * 0.51,
                     buyer_pct=(buyer_base - vested) * 0.51,
@@ -215,7 +293,6 @@ class ADPPCalculator:
                     esop_pct=0.49,
                 ))
             else:
-                # After Bite 2: ESOP holds 100%
                 snapshots.append(CapTableSnapshot(
                     senior_pct=0.0,
                     buyer_pct=0.0,
@@ -225,18 +302,22 @@ class ADPPCalculator:
         return snapshots
 
     def _re_arbitrage_schedule(self) -> Dict[int, float]:
-        """Returns {year: associate_re_allocation} — gross dollars."""
+        """Returns {year: associate_re_allocation} — gross dollars.
+
+        6/2/2026 LOCKED CHANGE: Junior Doctor shares in the 9-cap
+        arbitrage ONLY (Day-1 → 9-cap step-up). The further 9→7-cap
+        institutional spread stays with the platform and is NOT
+        allocated to the associate. Junior's share is 25% (was 10%).
+        """
         b = self.inputs.building
         if not b.include_in_deal:
             return {}
-        # Day 2 step-up arbitrage — allocated to associate in Year 1
-        # (allowing for closing/transactional financing settlement)
-        day_2_share = b.day_2_arbitrage * b.associate_arbitrage_share
-        # Institutional sale arbitrage — allocated in institutional_sale_year
-        institutional_share = b.institutional_arbitrage * b.associate_arbitrage_share
+        # 9-cap arbitrage allocation — paid in Year 1
+        nine_cap_share = b.day_2_arbitrage * b.associate_arbitrage_share
         return {
-            1: day_2_share,
-            b.institutional_sale_year: institutional_share,
+            1: nine_cap_share,
+            # No associate allocation at institutional_sale_year — that's
+            # platform-only. Year intentionally omitted.
         }
 
     def _esop_schedule(self) -> Dict[int, Dict[str, float]]:
@@ -301,6 +382,22 @@ class ADPPCalculator:
             # We track them in a separate field on results.
         return schedule
 
+    def _sars_schedule(self) -> Dict[int, float]:
+        """Returns {year: sars_gross_payout} for the Junior Doctor.
+
+        6/2/2026: simple additive layer per CSG slide 31. Annual
+        amounts come straight from `AssociateInputs.sars_annual_payouts`
+        (default schedule aligns with CSG's "next vintage" Junior
+        Doctor projection). SARs are cash-settled, taxed ordinary.
+        """
+        a = self.inputs.associate
+        schedule: Dict[int, float] = {}
+        for offset, gross in enumerate(a.sars_annual_payouts, start=1):
+            yr = offset  # Year 1 → first index, Year 2 → second, etc.
+            if yr < self.horizon:
+                schedule[yr] = gross
+        return schedule
+
     def _esop_totals(self) -> Dict[str, float]:
         p = self.inputs.platform
         a = self.inputs.associate
@@ -331,6 +428,7 @@ class ADPPCalculator:
         re_arb_schedule = self._re_arbitrage_schedule()
         esop_schedule = self._esop_schedule()
         esop_totals = self._esop_totals()
+        sars_schedule = self._sars_schedule()  # 6/2/2026 — additive SARs layer
 
         debt = a.student_debt
         cumulative_paid = 0.0
@@ -381,19 +479,18 @@ class ADPPCalculator:
                 practice_post_tax = practice_share * (1 - p.ordinary_income_rate)
                 buckets.practice_profits = practice_post_tax
 
-            # RE arbitrage allocation (Day 2 in Year 1, institutional in sale year)
+            # RE arbitrage allocation — 9-cap arb only, Year 1
+            # (6/2/2026: no institutional-year allocation to associate)
             if yr in re_arb_schedule:
                 re_gross = re_arb_schedule[yr]
                 re_post_tax = re_gross * (1 - p.ltcg_rate)
                 buckets.re_arbitrage = re_post_tax
                 if yr == 1:
+                    share_pct = b.associate_arbitrage_share
                     notes_log.append(
-                        f"RE Day-2 step-up arbitrage: ${re_gross:,.0f} × 10% = "
+                        f"RE 9-cap arbitrage allocation: "
+                        f"{share_pct:.0%} × ${b.day_2_arbitrage:,.0f} = "
                         f"${re_gross:,.0f} (post-tax ${re_post_tax:,.0f})"
-                    )
-                if yr == b.institutional_sale_year:
-                    notes_log.append(
-                        f"RE institutional 7-cap sale arbitrage allocation"
                     )
 
             # ESOP cash + note P&I (1042-deferred treats as pre-tax against debt)
@@ -410,6 +507,17 @@ class ADPPCalculator:
             # §127 layer (annual, while debt > 0)
             if debt > 0 and a.section_127_enrolled:
                 buckets.section_127 = a.section_127_amount
+
+            # SARs layer (6/2/2026) — cash-settled ordinary-income payouts.
+            # Goes to debt first if any remains; otherwise pure liquidity.
+            if yr in sars_schedule:
+                sars_gross = sars_schedule[yr]
+                sars_post_tax = sars_gross * (1 - p.sars_tax_rate)
+                buckets.sars = sars_post_tax
+                notes_log.append(
+                    f"SARs annual payout: ${sars_gross:,.0f} gross → "
+                    f"${sars_post_tax:,.0f} post-tax"
+                )
 
             total_payment = buckets.total
 
@@ -458,12 +566,17 @@ class ADPPCalculator:
 
             debt = new_debt
 
-        # Build RE arbitrage breakdown
+        # Build RE arbitrage breakdown (6/2/2026: associate shares 9-cap arb ONLY)
         re_breakdown = {
             "day_2_total": b.day_2_arbitrage,
-            "institutional_total": b.institutional_arbitrage,
+            "nine_cap_total": b.day_2_arbitrage,                  # alias for clarity
+            "institutional_total": b.institutional_arbitrage,     # platform-only
             "total_arbitrage": b.total_arbitrage,
-            "associate_share": b.total_arbitrage * b.associate_arbitrage_share,
+            "associate_share": b.day_2_arbitrage * b.associate_arbitrage_share,
+            "associate_share_pct": b.associate_arbitrage_share,   # 0.25 default
+            "platform_retained": (b.day_2_arbitrage *
+                                   (1 - b.associate_arbitrage_share)
+                                   + b.institutional_arbitrage),
         }
 
         # DSO comparison baseline
